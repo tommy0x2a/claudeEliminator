@@ -1,0 +1,1202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ELIMINATOR</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      body {
+        background: #000;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        overflow: hidden;
+      }
+      #canvas {
+        display: none;
+        border: 2px solid #00f;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas" width="800" height="560"></canvas>
+    <script>
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+
+      const W = 800,
+        H = 560,
+        PLAY_H = 500;
+      let audioCtx = null;
+      function getAudio() {
+        if (!audioCtx)
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        return audioCtx;
+      }
+
+      function playSound(type) {
+        try {
+          const a = getAudio();
+          const o = a.createOscillator();
+          const g = a.createGain();
+          o.connect(g);
+          g.connect(a.destination);
+          const t = a.currentTime;
+          if (type === "laser") {
+            o.type = "square";
+            o.frequency.setValueAtTime(800, t);
+            o.frequency.exponentialRampToValueAtTime(200, t + 0.15);
+            g.gain.setValueAtTime(0.3, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+            o.start(t);
+            o.stop(t + 0.15);
+          } else if (type === "explosion") {
+            o.type = "sawtooth";
+            o.frequency.setValueAtTime(150, t);
+            o.frequency.exponentialRampToValueAtTime(30, t + 0.5);
+            g.gain.setValueAtTime(0.5, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+            o.start(t);
+            o.stop(t + 0.5);
+          } else if (type === "hit") {
+            o.type = "square";
+            o.frequency.setValueAtTime(400, t);
+            o.frequency.exponentialRampToValueAtTime(100, t + 0.2);
+            g.gain.setValueAtTime(0.4, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+            o.start(t);
+            o.stop(t + 0.2);
+          } else if (type === "bounce") {
+            o.type = "sine";
+            o.frequency.setValueAtTime(300, t);
+            o.frequency.exponentialRampToValueAtTime(600, t + 0.1);
+            g.gain.setValueAtTime(0.2, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+            o.start(t);
+            o.stop(t + 0.1);
+          } else if (type === "spawn") {
+            o.type = "triangle";
+            o.frequency.setValueAtTime(200, t);
+            o.frequency.exponentialRampToValueAtTime(1000, t + 0.3);
+            g.gain.setValueAtTime(0.3, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+            o.start(t);
+            o.stop(t + 0.3);
+          } else if (type === "extra") {
+            o.type = "sine";
+            o.frequency.setValueAtTime(500, t);
+            o.frequency.setValueAtTime(700, t + 0.1);
+            o.frequency.setValueAtTime(900, t + 0.2);
+            g.gain.setValueAtTime(0.4, t);
+            g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+            o.start(t);
+            o.stop(t + 0.4);
+          }
+        } catch (e) {}
+      }
+
+      let state = "menu";
+      let numPlayers = 1;
+      let debugMode = false;
+      let rotationFrozen = false;
+      let lastExplosionReason = "none";
+      let frame = 0;
+
+      const PLAYER_CONFIGS = [
+        {
+          keys: { left: "KeyD", right: "KeyF", thrust: "KeyJ", fire: "KeyK" },
+          startX: 60,
+          startY: 60,
+          startAngle: Math.PI * 0.25,
+          color: "#0ff",
+        },
+        {
+          keys: { left: "KeyA", right: "KeyS", thrust: "KeyW", fire: "KeyQ" },
+          startX: W - 60,
+          startY: 60,
+          startAngle: Math.PI * 0.75,
+          color: "#0f0",
+        },
+        {
+          keys: { left: "KeyJ", right: "KeyL", thrust: "KeyI", fire: "KeyU" },
+          startX: 60,
+          startY: PLAY_H - 60,
+          startAngle: -Math.PI * 0.25,
+          color: "#ff0",
+        },
+        {
+          keys: {
+            left: "Numpad4",
+            right: "Numpad6",
+            thrust: "Numpad8",
+            fire: "Numpad5",
+          },
+          startX: W - 60,
+          startY: PLAY_H - 60,
+          startAngle: -Math.PI * 0.75,
+          color: "#f0f",
+        },
+      ];
+
+      const keys = {};
+      window.addEventListener("keydown", (e) => {
+        keys[e.code] = true;
+        if (state === "menu") {
+          if (e.code === "Digit1") {
+            numPlayers = 1;
+            startGame();
+          } else if (e.code === "Digit2") {
+            numPlayers = 2;
+            startGame();
+          } else if (e.code === "Digit3") {
+            numPlayers = 3;
+            startGame();
+          } else if (e.code === "Digit4") {
+            numPlayers = 4;
+            startGame();
+          }
+        }
+        if (state === "game") {
+          if (e.code === "KeyB") debugMode = !debugMode;
+          if (e.code === "KeyP" && debugMode) rotationFrozen = !rotationFrozen;
+        }
+        if (state === "gameover" && e.code === "KeyR") {
+          state = "menu";
+        }
+      });
+      window.addEventListener("keyup", (e) => {
+        keys[e.code] = false;
+      });
+
+      class Bolt {
+        constructor(x, y, angle, owner, color) {
+          this.x = x;
+          this.y = y;
+          this.angle = angle;
+          this.owner = owner;
+          this.color = color;
+          this.speed = 7;
+          this.vx = Math.cos(angle) * this.speed;
+          this.vy = Math.sin(angle) * this.speed;
+          this.life = 180;
+          this.dead = false;
+        }
+        update() {
+          this.x += this.vx;
+          this.y += this.vy;
+          this.life--;
+          if (this.life <= 0) this.dead = true;
+          if (this.x < 2) {
+            this.x = 2;
+            this.vx *= -1;
+            playSound("bounce");
+          }
+          if (this.x > W - 2) {
+            this.x = W - 2;
+            this.vx *= -1;
+            playSound("bounce");
+          }
+          if (this.y < 2) {
+            this.y = 2;
+            this.vy *= -1;
+            playSound("bounce");
+          }
+          if (this.y > PLAY_H - 2) {
+            this.y = PLAY_H - 2;
+            this.vy *= -1;
+            playSound("bounce");
+          }
+        }
+        draw() {
+          ctx.save();
+          ctx.shadowBlur = 8;
+          ctx.shadowColor = this.color;
+          ctx.fillStyle = this.color;
+          ctx.fillRect(this.x - 3, this.y - 3, 6, 6);
+          ctx.restore();
+        }
+      }
+
+      class Particle {
+        constructor(x, y, color) {
+          this.x = x;
+          this.y = y;
+          this.color = color;
+          const spd = Math.random() * 4 + 1;
+          const a = Math.random() * Math.PI * 2;
+          this.vx = Math.cos(a) * spd;
+          this.vy = Math.sin(a) * spd;
+          this.life = 60 + Math.random() * 40;
+          this.maxLife = this.life;
+          this.size = Math.random() * 4 + 2;
+        }
+        update() {
+          this.x += this.vx;
+          this.y += this.vy;
+          this.vx *= 0.97;
+          this.vy *= 0.97;
+          this.life--;
+        }
+        draw() {
+          const alpha = this.life / this.maxLife;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.shadowBlur = 6;
+          ctx.shadowColor = this.color;
+          ctx.fillStyle = this.color;
+          ctx.fillRect(
+            this.x - this.size / 2,
+            this.y - this.size / 2,
+            this.size,
+            this.size,
+          );
+          ctx.restore();
+        }
+      }
+
+      class Ship {
+        constructor(cfg, idx) {
+          this.cfg = cfg;
+          this.idx = idx;
+          this.color = cfg.color;
+          this.x = cfg.startX;
+          this.y = cfg.startY;
+          this.angle = cfg.startAngle;
+          this.vx = 0;
+          this.vy = 0;
+          this.lives = 12;
+          this.score = 0;
+          this.bolts = [];
+          this.dead = false;
+          this.respawnTimer = 0;
+          this.invincible = 0;
+          this.scoreThreshold = 6000;
+        }
+        respawn() {
+          this.x = this.cfg.startX;
+          this.y = this.cfg.startY;
+          this.angle = this.cfg.startAngle;
+          this.vx = 0;
+          this.vy = 0;
+          this.invincible = 180;
+          this.dead = false;
+        }
+        addScore(pts) {
+          this.score += pts;
+          while (this.score >= this.scoreThreshold) {
+            this.scoreThreshold += 6000;
+            this.lives++;
+            playSound("extra");
+          }
+        }
+        update() {
+          if (this.dead) {
+            this.respawnTimer--;
+            if (this.respawnTimer <= 0 && this.lives > 0) this.respawn();
+            return;
+          }
+          if (this.invincible > 0) this.invincible--;
+          const k = this.cfg.keys;
+          if (keys[k.left]) this.angle -= 0.07;
+          if (keys[k.right]) this.angle += 0.07;
+          if (keys[k.thrust]) {
+            this.vx += Math.cos(this.angle) * 0.33;
+            this.vy += Math.sin(this.angle) * 0.33;
+          }
+          this.vx *= 0.975;
+          this.vy *= 0.975;
+          this.x += this.vx;
+          this.y += this.vy;
+          if (this.x < 8) {
+            this.x = 8;
+            this.vx *= -0.5;
+          }
+          if (this.x > W - 8) {
+            this.x = W - 8;
+            this.vx *= -0.5;
+          }
+          if (this.y < 8) {
+            this.y = 8;
+            this.vy *= -0.5;
+          }
+          if (this.y > PLAY_H - 8) {
+            this.y = PLAY_H - 8;
+            this.vy *= -0.5;
+          }
+          if (keys[k.fire]) {
+            keys[k.fire] = false;
+            this.fireBolt();
+          }
+          this.bolts.forEach((b) => b.update());
+          this.bolts = this.bolts.filter((b) => !b.dead);
+        }
+        fireBolt() {
+          if (this.bolts.length >= 3) this.bolts.shift();
+          const bx = this.x + Math.cos(this.angle) * 14;
+          const by = this.y + Math.sin(this.angle) * 14;
+          this.bolts.push(new Bolt(bx, by, this.angle, this.idx, this.color));
+          playSound("laser");
+        }
+        die() {
+          if (this.dead || this.invincible > 0) return;
+          this.dead = true;
+          this.lives--;
+          spawnExplosion(this.x, this.y, this.color, 12);
+          playSound("explosion");
+          if (this.lives > 0) this.respawnTimer = 120;
+        }
+        draw() {
+          if (this.dead) return;
+          if (this.invincible > 0 && Math.floor(this.invincible / 5) % 2 === 0)
+            return;
+          ctx.save();
+          ctx.translate(this.x, this.y);
+          ctx.rotate(this.angle);
+          ctx.shadowBlur = 10;
+          ctx.shadowColor = this.color;
+          ctx.strokeStyle = this.color;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(14, 0);
+          ctx.lineTo(-10, 8);
+          ctx.lineTo(-6, 0);
+          ctx.lineTo(-10, -8);
+          ctx.closePath();
+          ctx.stroke();
+          if (keys[this.cfg.keys.thrust]) {
+            ctx.fillStyle = "#f80";
+            ctx.shadowColor = "#f80";
+            ctx.beginPath();
+            ctx.moveTo(-6, 0);
+            ctx.lineTo(-14, 4);
+            ctx.lineTo(-18, 0);
+            ctx.lineTo(-14, -4);
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+          this.bolts.forEach((b) => b.draw());
+        }
+      }
+
+      class EliminatorBase {
+        constructor() {
+          this.reset();
+        }
+        reset() {
+          this.x = W / 2;
+          this.y = PLAY_H / 2;
+          this.angle = 0;
+          this.radius = 80;
+          this.vx = (Math.random() - 0.5) * 1.2;
+          this.vy = (Math.random() - 0.5) * 1.2;
+          this.rotSpeed = (Math.random() - 0.5) * 0.012;
+          this.changeTimer = 120 + Math.random() * 200;
+          this.dead = false;
+          this.respawnTimer = 0;
+          this.blinkTimer = 0;
+          this.bodyPoints = this.generateBody();
+        }
+        generateBody() {
+          const pts = [];
+          const n = 18;
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2;
+            const r = this.radius + (Math.random() - 0.5) * 28;
+            pts.push({ a, r });
+          }
+          return pts;
+        }
+        update() {
+          if (this.dead) {
+            this.respawnTimer--;
+            if (this.respawnTimer <= 0) {
+              this.reset();
+            }
+            return;
+          }
+          if (this.blinkTimer > 0) this.blinkTimer--;
+          if (!rotationFrozen) this.angle += this.rotSpeed;
+          this.x += this.vx;
+          this.y += this.vy;
+          if (this.x < this.radius + 10) {
+            this.x = this.radius + 10;
+            this.vx = Math.abs(this.vx);
+          }
+          if (this.x > W - this.radius - 10) {
+            this.x = W - this.radius - 10;
+            this.vx = -Math.abs(this.vx);
+          }
+          if (this.y < this.radius + 10) {
+            this.y = this.radius + 10;
+            this.vy = Math.abs(this.vy);
+          }
+          if (this.y > PLAY_H - this.radius - 10) {
+            this.y = PLAY_H - this.radius - 10;
+            this.vy = -Math.abs(this.vy);
+          }
+          this.changeTimer--;
+          if (this.changeTimer <= 0) {
+            this.vx = (Math.random() - 0.5) * 1.4;
+            this.vy = (Math.random() - 0.5) * 1.4;
+            this.rotSpeed = (Math.random() - 0.5) * 0.015;
+            this.changeTimer = 100 + Math.random() * 220;
+          }
+        }
+        getTunnelAngle() {
+          return this.angle;
+        }
+        getTunnelStart() {
+          const ta = this.getTunnelAngle();
+          const startOff = 20;
+          return {
+            x: this.x + Math.cos(ta) * startOff,
+            y: this.y + Math.sin(ta) * startOff,
+          };
+        }
+        isInTunnel(bx, by) {
+          const ta = this.getTunnelAngle();
+          const startOff = 20,
+            tunnelLen = 85,
+            tol = 7;
+          const sx = this.x + Math.cos(ta) * startOff;
+          const sy = this.y + Math.sin(ta) * startOff;
+          const ex = sx + Math.cos(ta) * tunnelLen;
+          const ey = sy + Math.sin(ta) * tunnelLen;
+          const dx = ex - sx,
+            dy = ey - sy;
+          const len2 = dx * dx + dy * dy;
+          const t = ((bx - sx) * dx + (by - sy) * dy) / len2;
+          if (t < 0 || t > 1) return false;
+          const px = sx + t * dx,
+            py = sy + t * dy;
+          const dist = Math.hypot(bx - px, by - py);
+          return dist < tol;
+        }
+        isOnExterior(bx, by) {
+          const dx = bx - this.x,
+            dy = by - this.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > this.radius + 15 || dist < 15) return false;
+          if (this.isInTunnel(bx, by)) return false;
+          return dist < this.radius + 10;
+        }
+        explode(reason) {
+          this.dead = true;
+          this.respawnTimer = 280;
+          lastExplosionReason = reason;
+          spawnExplosion(this.x, this.y, "#0ff", 30);
+          spawnExplosion(this.x, this.y, "#00f", 20);
+          playSound("explosion");
+        }
+        draw() {
+          if (this.dead) return;
+          if (this.blinkTimer > 0 && Math.floor(this.blinkTimer / 4) % 2 === 0)
+            return;
+          ctx.save();
+          ctx.translate(this.x, this.y);
+          ctx.rotate(this.angle);
+          ctx.shadowBlur = 15;
+          ctx.shadowColor = "#08f";
+          ctx.strokeStyle = "#08f";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          const pts = this.bodyPoints;
+          const n = pts.length;
+          const ta = 0;
+          const tunnelHalfAngle = 0.32;
+          ctx.moveTo(
+            Math.cos(pts[0].a) * pts[0].r,
+            Math.sin(pts[0].a) * pts[0].r,
+          );
+          for (let i = 1; i <= n; i++) {
+            const p = pts[i % n];
+            const da = p.a - ta;
+            const daNorm = ((da % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+            ctx.lineTo(Math.cos(p.a) * p.r, Math.sin(p.a) * p.r);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          const startOff = 20,
+            tunnelLen = 85;
+          ctx.strokeStyle = "#08f";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(
+            Math.cos(0 - tunnelHalfAngle) * startOff,
+            Math.sin(0 - tunnelHalfAngle) * startOff,
+          );
+          ctx.lineTo(
+            Math.cos(0 - tunnelHalfAngle) * (startOff + tunnelLen),
+            Math.sin(0 - tunnelHalfAngle) * (startOff + tunnelLen),
+          );
+          ctx.moveTo(
+            Math.cos(0 + tunnelHalfAngle) * startOff,
+            Math.sin(0 + tunnelHalfAngle) * startOff,
+          );
+          ctx.lineTo(
+            Math.cos(0 + tunnelHalfAngle) * (startOff + tunnelLen),
+            Math.sin(0 + tunnelHalfAngle) * (startOff + tunnelLen),
+          );
+          ctx.stroke();
+          ctx.fillStyle = "#000";
+          ctx.beginPath();
+          ctx.moveTo(
+            Math.cos(0 - tunnelHalfAngle) * startOff,
+            Math.sin(0 - tunnelHalfAngle) * startOff,
+          );
+          ctx.lineTo(
+            Math.cos(0 - tunnelHalfAngle) * (startOff + tunnelLen),
+            Math.sin(0 - tunnelHalfAngle) * (startOff + tunnelLen),
+          );
+          ctx.lineTo(
+            Math.cos(0 + tunnelHalfAngle) * (startOff + tunnelLen),
+            Math.sin(0 + tunnelHalfAngle) * (startOff + tunnelLen),
+          );
+          ctx.lineTo(
+            Math.cos(0 + tunnelHalfAngle) * startOff,
+            Math.sin(0 + tunnelHalfAngle) * startOff,
+          );
+          ctx.fill();
+          const innerR = 22;
+          ctx.strokeStyle = "#08f";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          if (debugMode) {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            const ta2 = 0,
+              startOff2 = 20,
+              tunnelLen2 = 85,
+              tol = 7;
+            const sx = Math.cos(ta2) * startOff2,
+              sy = Math.sin(ta2) * startOff2;
+            const ex = Math.cos(ta2) * (startOff2 + tunnelLen2),
+              ey = Math.sin(ta2) * (startOff2 + tunnelLen2);
+            ctx.setLineDash([5, 5]);
+            ctx.strokeStyle = "#ff0";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            const perp = { x: -Math.sin(ta2), y: Math.cos(ta2) };
+            ctx.strokeStyle = "#0f0";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sx + perp.x * tol, sy + perp.y * tol);
+            ctx.lineTo(ex + perp.x * tol, ey + perp.y * tol);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(sx - perp.x * tol, sy - perp.y * tol);
+            ctx.lineTo(ex - perp.x * tol, ey - perp.y * tol);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      class Fighter {
+        constructor(base) {
+          this.x = base.x + (Math.random() - 0.5) * 20;
+          this.y = base.y + (Math.random() - 0.5) * 20;
+          this.angle = Math.random() * Math.PI * 2;
+          this.vx = 0;
+          this.vy = 0;
+          this.speed = 1.1;
+          this.dead = false;
+          this.bolts = [];
+          this.fireTimer = 60 + Math.random() * 60;
+          this.wanderAngle = Math.random() * Math.PI * 2;
+          this.wanderTimer = 0;
+          this.color = "#f44";
+        }
+        update(players, fighters, base) {
+          if (this.dead) return;
+          this.wanderTimer--;
+          if (this.wanderTimer <= 0) {
+            this.wanderAngle += (Math.random() - 0.5) * 2;
+            this.wanderTimer = 30 + Math.random() * 40;
+          }
+          let fx = Math.cos(this.wanderAngle) * 0.4;
+          let fy = Math.sin(this.wanderAngle) * 0.4;
+          players.forEach((p) => {
+            if (!p || p.dead) return;
+            const dx = this.x - p.x,
+              dy = this.y - p.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 90 && dist > 0) {
+              const f = 2.5 / dist;
+              fx += dx * f;
+              fy += dy * f;
+            }
+          });
+          fighters.forEach((f2) => {
+            if (f2 === this || f2.dead) return;
+            const dx = this.x - f2.x,
+              dy = this.y - f2.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 60 && dist > 0) {
+              const f = 1.5 / dist;
+              fx += dx * f;
+              fy += dy * f;
+            }
+          });
+          if (!base.dead) {
+            const dx = this.x - base.x,
+              dy = this.y - base.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < base.radius + 30 && dist > 0) {
+              const f = 2 / dist;
+              fx += dx * f;
+              fy += dy * f;
+            }
+          }
+          const targetAngle = Math.atan2(fy, fx);
+          let da = targetAngle - this.angle;
+          while (da > Math.PI) da -= Math.PI * 2;
+          while (da < -Math.PI) da += Math.PI * 2;
+          this.angle += da * 0.06;
+          this.vx += Math.cos(this.angle) * 0.08;
+          this.vy += Math.sin(this.angle) * 0.08;
+          const spd = Math.hypot(this.vx, this.vy);
+          if (spd > this.speed) {
+            this.vx = (this.vx / spd) * this.speed;
+            this.vy = (this.vy / spd) * this.speed;
+          }
+          this.vx *= 0.97;
+          this.vy *= 0.97;
+          this.x += this.vx;
+          this.y += this.vy;
+          if (this.x < 8) this.x = 8;
+          if (this.x > W - 8) this.x = W - 8;
+          if (this.y < 8) this.y = 8;
+          if (this.y > PLAY_H - 8) this.y = PLAY_H - 8;
+          this.fireTimer--;
+          if (this.fireTimer <= 0) {
+            players.forEach((p) => {
+              if (!p || p.dead) return;
+              const dx = p.x - this.x,
+                dy = p.y - this.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist > 65 && dist < 210) {
+                const angleToPlayer = Math.atan2(dy, dx);
+                let da2 = angleToPlayer - this.angle;
+                while (da2 > Math.PI) da2 -= Math.PI * 2;
+                while (da2 < -Math.PI) da2 += Math.PI * 2;
+                if (Math.abs(da2) < 0.65) {
+                  this.bolts.push(
+                    new Bolt(
+                      this.x + Math.cos(this.angle) * 12,
+                      this.y + Math.sin(this.angle) * 12,
+                      this.angle,
+                      -1,
+                      "#f80",
+                    ),
+                  );
+                  playSound("laser");
+                }
+              }
+            });
+            this.fireTimer = 50 + Math.random() * 80;
+          }
+          this.bolts.forEach((b) => b.update());
+          this.bolts = this.bolts.filter((b) => !b.dead);
+          if (!base.dead) {
+            const dx = this.x - base.x,
+              dy = this.y - base.y;
+            if (Math.hypot(dx, dy) < base.radius + 20) {
+              spawnExplosion(this.x, this.y, "#f44", 10);
+              playSound("explosion");
+              this.dead = true;
+            }
+          }
+        }
+        draw() {
+          if (this.dead) return;
+          ctx.save();
+          ctx.translate(this.x, this.y);
+          ctx.rotate(this.angle);
+          ctx.shadowBlur = 8;
+          ctx.shadowColor = "#f44";
+          ctx.strokeStyle = "#f44";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(10, 0);
+          ctx.lineTo(-8, 6);
+          ctx.lineTo(-5, 0);
+          ctx.lineTo(-8, -6);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.restore();
+          this.bolts.forEach((b) => b.draw());
+        }
+      }
+
+      class EliminatorEnemy {
+        constructor(base) {
+          this.x = base.x;
+          this.y = base.y;
+          this.angle = 0;
+          this.vx = 0;
+          this.vy = 0;
+          this.dead = false;
+          this.state = "forming";
+          this.formTimer = 520;
+          this.shieldTimer = 0;
+          this.shield = false;
+          this.size = 0;
+          this.repelTimer = 0;
+          this.bolts = [];
+          this.fireTimer = 80;
+          this.color = "#f00";
+          this.knockVx = 0;
+          this.knockVy = 0;
+        }
+        update(players, base) {
+          if (this.dead) return;
+          if (this.state === "forming") {
+            this.formTimer--;
+            this.size = Math.min(12, (1 - this.formTimer / 520) * 12);
+            this.x = base.x;
+            this.y = base.y;
+            if (this.formTimer <= 0) {
+              this.state = "emerging";
+              this.shieldTimer = 120;
+              this.shield = true;
+              playSound("spawn");
+            }
+            return;
+          }
+          if (this.shieldTimer > 0) this.shieldTimer--;
+          if (this.shieldTimer <= 0) this.shield = false;
+          if (this.repelTimer > 0) this.repelTimer--;
+          let closestPlayer = null,
+            closestDist = Infinity;
+          players.forEach((p) => {
+            if (!p || p.dead) return;
+            const d = Math.hypot(p.x - this.x, p.y - this.y);
+            if (d < closestDist) {
+              closestDist = d;
+              closestPlayer = p;
+            }
+          });
+          if (closestPlayer) {
+            const dx = closestPlayer.x - this.x,
+              dy = closestPlayer.y - this.y;
+            const targetAngle = Math.atan2(dy, dx);
+            let da = targetAngle - this.angle;
+            while (da > Math.PI) da -= Math.PI * 2;
+            while (da < -Math.PI) da += Math.PI * 2;
+            if (this.repelTimer > 0) {
+              this.angle += da * 0.007;
+              this.vx += Math.cos(this.angle) * 0.05 * 0.1;
+              this.vy += Math.sin(this.angle) * 0.05 * 0.1;
+            } else {
+              this.angle += da * 0.06;
+              this.vx += Math.cos(this.angle) * 0.12;
+              this.vy += Math.sin(this.angle) * 0.12;
+            }
+            this.fireTimer--;
+            if (this.fireTimer <= 0 && !this.shield) {
+              let da2 = targetAngle - this.angle;
+              while (da2 > Math.PI) da2 -= Math.PI * 2;
+              while (da2 < -Math.PI) da2 += Math.PI * 2;
+              if (Math.abs(da2) < 0.65) {
+                this.bolts.push(
+                  new Bolt(
+                    this.x + Math.cos(this.angle) * 14,
+                    this.y + Math.sin(this.angle) * 14,
+                    this.angle,
+                    -2,
+                    "#f40",
+                  ),
+                );
+                playSound("laser");
+              }
+              this.fireTimer = 70 + Math.random() * 60;
+            }
+          }
+          if (this.repelTimer > 0) {
+            this.vx += this.knockVx * 0.05;
+            this.vy += this.knockVy * 0.05;
+          }
+          const spd = Math.hypot(this.vx, this.vy);
+          if (spd > 2.2) {
+            this.vx = (this.vx / spd) * 2.2;
+            this.vy = (this.vy / spd) * 2.2;
+          }
+          this.vx *= 0.97;
+          this.vy *= 0.97;
+          this.x += this.vx;
+          this.y += this.vy;
+          if (this.x < 8) this.x = 8;
+          if (this.x > W - 8) this.x = W - 8;
+          if (this.y < 8) this.y = 8;
+          if (this.y > PLAY_H - 8) this.y = PLAY_H - 8;
+          this.bolts.forEach((b) => b.update());
+          this.bolts = this.bolts.filter((b) => !b.dead);
+          if (!base.dead && this.state === "emerging") {
+            const dx = this.x - base.x,
+              dy = this.y - base.y;
+            if (Math.hypot(dx, dy) < base.radius + 55) {
+              spawnExplosion(this.x, this.y, "#f00", 16);
+              playSound("explosion");
+              lastExplosionReason = "Eliminator pushed into base";
+              if (closestPlayer) closestPlayer.addScore(1000);
+              this.dead = true;
+            }
+          }
+        }
+        hitByBolt(bolt, boltOwner) {
+          if (this.shield) return;
+          const boltAngle = Math.atan2(bolt.vy, bolt.vx);
+          const away = boltAngle + Math.PI;
+          this.knockVx = Math.cos(away);
+          this.knockVy = Math.sin(away);
+          this.vx += Math.cos(away) * 5;
+          this.vy += Math.sin(away) * 5;
+          this.angle = away;
+          this.repelTimer = 160;
+          if (boltOwner) boltOwner.addScore(150);
+          spawnExplosion(this.x, this.y, "#f88", 6);
+          playSound("hit");
+          bolt.dead = true;
+        }
+        draw() {
+          if (this.dead) return;
+          ctx.save();
+          ctx.translate(this.x, this.y);
+          ctx.rotate(this.angle);
+          const s = this.state === "forming" ? this.size : 12;
+          ctx.shadowBlur = 12;
+          ctx.shadowColor = "#f00";
+          ctx.strokeStyle = "#f00";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(s, 0);
+          ctx.lineTo(-s * 0.8, s * 0.6);
+          ctx.lineTo(-s * 0.5, 0);
+          ctx.lineTo(-s * 0.8, -s * 0.6);
+          ctx.closePath();
+          ctx.stroke();
+          if (this.shield && this.state === "emerging") {
+            ctx.strokeStyle = `rgba(0,255,255,${0.5 + Math.sin(frame * 0.2) * 0.5})`;
+            ctx.shadowColor = "#0ff";
+            ctx.beginPath();
+            ctx.arc(0, 0, 20, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+          this.bolts.forEach((b) => b.draw());
+        }
+      }
+
+      let particles = [];
+      let base,
+        fighters = [],
+        eliminator = null,
+        players = [];
+      let eliminatorSpawnTimer = 400;
+
+      function spawnExplosion(x, y, color, count) {
+        for (let i = 0; i < count; i++)
+          particles.push(new Particle(x, y, color));
+      }
+
+      function spawnFighter() {
+        if (!base || base.dead) return;
+        fighters.push(new Fighter(base));
+      }
+
+      function startGame() {
+        state = "game";
+        canvas.style.display = "block";
+        frame = 0;
+        particles = [];
+        base = new EliminatorBase();
+        fighters = [];
+        eliminator = null;
+        eliminatorSpawnTimer = 400;
+        players = [];
+        for (let i = 0; i < numPlayers; i++)
+          players.push(new Ship(PLAYER_CONFIGS[i], i));
+        for (let i = 0; i < 2; i++) spawnFighter();
+      }
+
+      function checkCollisions() {
+        const alivePlayers = players.filter((p) => p && !p.dead);
+        players.forEach((player, pi) => {
+          if (!player || player.dead) return;
+          for (let bi = player.bolts.length - 1; bi >= 0; bi--) {
+            const bolt = player.bolts[bi];
+            if (bolt.dead) continue;
+            if (!base.dead && base.isOnExterior(bolt.x, bolt.y)) {
+              bolt.dead = true;
+              continue;
+            }
+            if (!base.dead && base.isInTunnel(bolt.x, bolt.y)) {
+              player.addScore(5000);
+              base.explode("player bolt in tunnel");
+              bolt.dead = true;
+              continue;
+            }
+            fighters.forEach((f) => {
+              if (f.dead || bolt.dead) return;
+              if (Math.hypot(bolt.x - f.x, bolt.y - f.y) < 12) {
+                f.vx += (bolt.vx / bolt.speed) * 4;
+                f.vy += (bolt.vy / bolt.speed) * 4;
+                spawnExplosion(f.x, f.y, "#f44", 8);
+                playSound("hit");
+                player.addScore(100);
+                bolt.dead = true;
+                if (
+                  !base.dead &&
+                  Math.hypot(f.x - base.x, f.y - base.y) < base.radius + 20
+                ) {
+                  f.dead = true;
+                  player.addScore(200);
+                  lastExplosionReason = "droid pushed into base";
+                }
+              }
+            });
+            if (
+              eliminator &&
+              !eliminator.dead &&
+              eliminator.state === "emerging" &&
+              !bolt.dead
+            ) {
+              if (
+                Math.hypot(bolt.x - eliminator.x, bolt.y - eliminator.y) < 18
+              ) {
+                eliminator.hitByBolt(bolt, player);
+              }
+            }
+          }
+          fighters.forEach((f) => {
+            f.bolts.forEach((fb) => {
+              if (fb.dead || player.dead || player.invincible > 0) return;
+              if (Math.hypot(fb.x - player.x, fb.y - player.y) < 12) {
+                fb.dead = true;
+                player.die();
+              }
+            });
+          });
+          if (
+            eliminator &&
+            !eliminator.dead &&
+            eliminator.state === "emerging"
+          ) {
+            eliminator.bolts.forEach((eb) => {
+              if (eb.dead || player.dead || player.invincible > 0) return;
+              if (Math.hypot(eb.x - player.x, eb.y - player.y) < 12) {
+                eb.dead = true;
+                player.die();
+              }
+            });
+            if (!player.dead && player.invincible <= 0) {
+              if (
+                Math.hypot(eliminator.x - player.x, eliminator.y - player.y) <
+                18
+              ) {
+                player.die();
+              }
+            }
+          }
+        });
+      }
+
+      function update() {
+        frame++;
+        base.update();
+        fighters = fighters.filter((f) => !f.dead);
+        if (fighters.length < 3 && !base.dead && Math.random() < 0.005)
+          spawnFighter();
+        fighters.forEach((f) => f.update(players, fighters, base));
+        if (!eliminator || eliminator.dead) {
+          eliminatorSpawnTimer--;
+          if (eliminatorSpawnTimer <= 0 && !base.dead) {
+            eliminator = new EliminatorEnemy(base);
+            eliminatorSpawnTimer = 500 + Math.random() * 300;
+          }
+        } else {
+          eliminator.update(players, base);
+        }
+        players.forEach((p) => p.update());
+        particles = particles.filter((p) => p.life > 0);
+        particles.forEach((p) => p.update());
+        checkCollisions();
+        const alivePlayers = players.filter((p) => p && p.lives > 0);
+        if (alivePlayers.length === 0) state = "gameover";
+      }
+
+      function drawHUD() {
+        ctx.save();
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, PLAY_H, W, H - PLAY_H);
+        ctx.strokeStyle = "#00f";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, PLAY_H);
+        ctx.lineTo(W, PLAY_H);
+        ctx.stroke();
+        const panelW = W / numPlayers;
+        players.forEach((p, i) => {
+          const px = i * panelW + 4;
+          ctx.font = "bold 14px monospace";
+          ctx.shadowBlur = 6;
+          ctx.shadowColor = "#0f0";
+          ctx.fillStyle = "#0f0";
+          ctx.fillText(String(p.score).padStart(7, "0"), px, PLAY_H + 18);
+          let lifeStr = "";
+          for (let l = 0; l < Math.min(p.lives, 8); l++) lifeStr += "▲";
+          ctx.fillStyle = p.color;
+          ctx.shadowColor = p.color;
+          ctx.font = "12px monospace";
+          ctx.fillText(lifeStr, px, PLAY_H + 36);
+        });
+        const totalScore = players.reduce((a, p) => a + p.score, 0);
+        ctx.font = "bold 16px monospace";
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = "#ff0";
+        ctx.fillStyle = "#ff0";
+        ctx.fillText("⏻", W / 2 - 8, PLAY_H + 22);
+        ctx.fillStyle = "#0f0";
+        ctx.shadowColor = "#0f0";
+        const droidCount = fighters.length;
+        ctx.fillText(
+          String(droidCount).padStart(2, "0"),
+          W / 2 + 8,
+          PLAY_H + 22,
+        );
+        ctx.restore();
+      }
+
+      function drawDebug() {
+        if (!debugMode) return;
+        ctx.save();
+        ctx.font = "11px monospace";
+        ctx.fillStyle = "#ff0";
+        ctx.shadowBlur = 0;
+        const lines = [
+          "DEBUG MODE — B = toggle   P = freeze rotation",
+          `Last explosion: ${lastExplosionReason}`,
+          `Base frozen: ${rotationFrozen ? "YES" : "NO"}   Angle: ${(((base.angle * 180) / Math.PI) % 360).toFixed(1)}°`,
+          "Tunnel startOffset: 20   tunnelLength: 85   tolerance: 7px",
+          `Tunnel direction: ${(((base.getTunnelAngle() * 180) / Math.PI) % 360).toFixed(1)}°`,
+        ];
+        lines.forEach((l, i) => ctx.fillText(l, 4, PLAY_H - 60 + i * 13));
+        ctx.restore();
+      }
+
+      function drawBorder() {
+        ctx.save();
+        ctx.strokeStyle = "#00f";
+        ctx.lineWidth = 2;
+        ctx.shadowBlur = 8;
+        ctx.shadowColor = "#00f";
+        ctx.strokeRect(1, 1, W - 2, PLAY_H - 2);
+        ctx.restore();
+      }
+
+      function draw() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, W, H);
+        drawBorder();
+        if (!base.dead) base.draw();
+        fighters.forEach((f) => f.draw());
+        if (eliminator && !eliminator.dead) eliminator.draw();
+        players.forEach((p) => p.draw());
+        particles.forEach((p) => p.draw());
+        drawHUD();
+        drawDebug();
+      }
+
+      function drawMenu() {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, W, H);
+        ctx.save();
+        ctx.font = "bold 52px monospace";
+        ctx.fillStyle = "#0ff";
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = "#0ff";
+        ctx.textAlign = "center";
+        ctx.fillText("ELIMINATOR", W / 2, 140);
+        ctx.font = "bold 16px monospace";
+        ctx.fillStyle = "#08f";
+        ctx.shadowColor = "#08f";
+        ctx.fillText("1981 GREMLIN INDUSTRIES", W / 2, 175);
+        const opts = ["1 PLAYER", "2 PLAYERS", "3 PLAYERS", "4 PLAYERS"];
+        const colors = ["#0ff", "#0f0", "#ff0", "#f0f"];
+        opts.forEach((o, i) => {
+          ctx.font = "bold 28px monospace";
+          ctx.fillStyle = colors[i];
+          ctx.shadowColor = colors[i];
+          ctx.shadowBlur = 12;
+          ctx.fillText(`${i + 1}  ${o}`, W / 2, 260 + i * 55);
+        });
+        ctx.font = "14px monospace";
+        ctx.fillStyle = "#888";
+        ctx.shadowBlur = 0;
+        ctx.fillText("PRESS 1-4 TO SELECT NUMBER OF PLAYERS", W / 2, 490);
+        ctx.textAlign = "left";
+        ctx.restore();
+      }
+
+      function drawGameOver() {
+        ctx.fillStyle = "rgba(0,0,0,0.85)";
+        ctx.fillRect(0, 0, W, H);
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.font = "bold 48px monospace";
+        ctx.fillStyle = "#f00";
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = "#f00";
+        ctx.fillText("GAME OVER", W / 2, 220);
+        ctx.font = "bold 22px monospace";
+        ctx.fillStyle = "#ff0";
+        ctx.shadowColor = "#ff0";
+        ctx.shadowBlur = 10;
+        ctx.fillText("PRESS R TO RESTART", W / 2, 290);
+        let y = 340;
+        players.forEach((p, i) => {
+          ctx.font = "18px monospace";
+          ctx.fillStyle = p.color;
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 8;
+          ctx.fillText(
+            `PLAYER ${i + 1}  ${String(p.score).padStart(7, "0")}`,
+            W / 2,
+            y,
+          );
+          y += 30;
+        });
+        ctx.textAlign = "left";
+        ctx.restore();
+      }
+
+      function gameLoop() {
+        if (state === "menu") drawMenu();
+        else if (state === "game") {
+          update();
+          draw();
+        } else if (state === "gameover") drawGameOver();
+        requestAnimationFrame(gameLoop);
+      }
+
+      drawMenu();
+      canvas.style.display = "block";
+      gameLoop();
+    </script>
+  </body>
+</html>
